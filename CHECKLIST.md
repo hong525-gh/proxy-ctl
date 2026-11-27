@@ -11,3 +11,8 @@
   - 本应拦住它的检查：改动前对目标解析器做直连 DoH/UDP 探测 + 对代表性境外域名做"兜底链解析→geoip 路由"端到端验证。
 - [ ] **「某类地址必须直连」实现核对类**（2026-11-19，tailnet 绕 VPS 发夹）：给代理工具写分流模板时，凡设计写了「X 类地址直连」，逐条对照模板规则清单核实实现，**不得假设**上游内置规则已覆盖——sing-box 的 `ip_is_private` 只含 RFC1918，**不含 CGNAT `100.64.0.0/10`（Tailscale 段）**，tailnet IP 落 `route.final` 绕 VPS 发夹回本机（quiz 3.19s+）。修复：模板显式 `ip_cidr 100.64.0.0/10 → direct` + `domain_suffix .ts.net → direct`；固化：`test_singboxctl.sh` 结构断言「tailnet/ts.net direct」。检查方法：设计条目 ↔ 模板规则逐条勾对 + 用该网段真实地址实测一次并看 journal 出队。
 - [ ] **流程偏离记录**（2026-11-18）：主出口被封锁期间 `vpnctl edit/rollback/restart` 的健康探针（`probe-in` 钉死主出口）必然失败，edit 会自动回滚——本次实验改用 `vpnctl validate` + 手动备份/安装/重启 + 主端口探测的偏离流程，结束即恢复原配置（与备份逐字节比对一致）。待主出口恢复后，验证 `vpnctl edit` 流程恢复正常。
+- [ ] **tailnet 直连/中继判读类**（2026-11-27）：平板/手机经 Tailscale 访问本机变慢时，**先判路径、再查网络**——① `tailscale status` 里该 peer 是 `direct <endpoint>` 还是 `relay <region>`；② `tailscale netcheck` 的 `IPv6:` 与 `MappingVariesByDestIP`（对称 NAT）：**两端都有全局 IPv6 才可能直连**，一端缺失时 IPv4 对称 NAT 必然退 DERP；③ 双上行主机用 `ping -I <iface>` 分接口测网关，区分空口抖动与运营商抖动。
+  - 症状：平板连本机 0.5–4s、`direct connection not established`，但同一线路 API 请求 0 丢包、25/25 成功。
+  - 根因：`mifi-usb-test` 的 `ipv6.method: disabled`，本机无全局 IPv6；平板只有 IPv4 时没有可直连的地址族。
+  - 修复：`nmcli con mod mifi-usb-test ipv6.method auto` + `nmcli dev reapply enp0s20f0u4u2`；IPv4 默认改走 USB（`M245_A953` 度量 800）。
+  - 本应拦住它的检查：上述①–③（此前只测了 ping 丢包与 API 成功率，未看 direct/relay 与地址族）。

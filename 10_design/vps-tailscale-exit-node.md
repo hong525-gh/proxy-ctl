@@ -427,10 +427,50 @@ API 里 `domains: null` 而客户端有 `SearchDomains: tail61cf19.ts.net`——
 
 ---
 
+## 6.11 2026-11-27 平板经 Tailscale 连接本机变慢：缺 IPv6 是分水岭，Wi-Fi 空口抖动是叠加项
+
+**症状**：平板 `oppo-pad-mini`（`100.119.198.113`）经 Tailscale 访问本机 dsh Web UI（`100.105.202.118:3080`）卡顿、偶发连不上；同一时段本机访问 API 正常。
+
+**测量**（2026-11-23/27）：
+
+| 检查 | 结果 |
+|---|---|
+| `tailscale status`（本机） | peer 全部 `relay "hkg"`（后变 `relay "sin"`），`CurAddr` 空 |
+| `tailscale ping oppo-pad-mini` | `via DERP(hkg)` 460ms–4.4s，20 次中 5 次超时，末行 `direct connection not established` |
+| `tailscale netcheck` | `MappingVariesByDestIP: true`（对称 NAT）、`PortMapping:` 空（无 UPnP/NAT-PMP/PCP）、`IPv6: no` |
+| hkg DERP 节点 `205.147.105.78`/`103.6.84.152` | ICMP 460ms；TLS 握手 3.4s（`derp20b` 返 426，`20c`/`20d` 连不上） |
+| tailscaled 日志 | `derp.Recv: unexpected EOF` ×2、`tls: bad record MAC`；home DERP 每 5–10 分钟在 `derp-17/2/6/26` 间重选（300–476ms） |
+| NM 配置 `mifi-usb-test` | `ipv6.method: disabled` → USB 链路**没有任何全局 IPv6** |
+| NM 配置 `M245_A953`（同一台 M245 的 Wi-Fi） | `ipv6.method: auto` → `2408:8956:1960:c114:…`，随即与平板 `[240a:42cc:…]` **直连 122ms**，与 VPS 也变 IPv4 直连 |
+| 网关 RTT：Wi-Fi vs USB | `wlo1` 1.4/23/211ms；`enp0s20f0u4u2` 0.34/0.52/0.93ms |
+| 丢包基线 | 国内 DNS 与 `api.deepseek.com` 各 30 包 **0% 丢包**；`api.deepseek.com` 25/25 HTTPS 成功，TTFB 中位 0.40s（`opencode.ai` 25/25，0.70s） |
+
+**根因链**：M245 后的本机 IPv4 是对称 NAT 且无 UPnP，打不了洞；USB 配置又禁用 IPv6，平板与本机没有共同的可直连地址族，Tailscale 只能退到 DERP。**hkg/sin 对国内双端都是国际绕行**，于是 0.5–4s；这不是“网络丢包”——同一线路 API 请求 0 丢包、成功率 100%。
+
+**处置（2026-11-27 已执行）**：
+
+```bash
+nmcli con mod mifi-usb-test ipv6.method auto
+nmcli dev reapply enp0s20f0u4u2      # USB 获得 2408:8956:1960:c114:3617:…，RA 默认路由 metric 100
+nmcli con mod M245_A953 ipv4.route-metric 800
+nmcli dev reapply wlo1              # IPv4 默认改走 USB（700），Wi-Fi 降为 800 备用
+```
+
+回滚：`nmcli con mod mifi-usb-test ipv6.method disabled`、`nmcli con mod M245_A953 ipv4.route-metric 600`，各自执行 `nmcli dev reapply <dev>`。
+
+**验证**：IPv4 默认走 USB；网关 0.27/1.25/4.2ms；`tailscale status` 平板 `direct [240a:42c6:…]`，`tailscale ping` 87–120ms；API 25/25 仍成功（偶发一次 1.49s 尖峰，属运营商侧抖动，切 USB 后仍在）。
+
+**经验**：① 判“平板/手机连本机慢”先看 `tailscale status` 是 `direct <endpoint>` 还是 `relay <region>`；② 直连前提是**两端都有全局 IPv6**，一端缺就只剩 IPv4 对称 NAT + DERP；③ 双上行主机用 `ping -I <iface>` 分接口测网关，才能把“空口抖动”和“运营商抖动”分开；④ `opencode.log` 中的 `update check failed` 是 CLI 自更新（GitHub/npm），不是推理 API 故障。
+
+**边界**：平板 IPv6 不稳定（隐私地址轮换，11-27 曾一度只剩 IPv4 而回落到 `relay sin`）。若长期只有 IPv4，备选是在 VPS（`156.238.127.216`，48ms、0% 丢包、Tailscale 1.104.7）上开 UDP peer relay：`tailscale set --relay-server-port=40000 --relay-server-static-endpoints=156.238.127.216:40000`（需 sudo；本机到 VPS 的 TCP 22/8443 当前被过滤，UDP 40000 未实测）。
+
+---
+
 ## 7. 变更记录
 
 | 日期 | 改动 | 原因 |
 |------|------|------|
+| 2026-11-27 | 新增 §6.11（平板经 Tailscale 连接本机变慢：`mifi-usb-test` 的 `ipv6.method: disabled` 使两端无共同地址族 → DERP 中继 0.5–4s；同一台 M245 的 Wi-Fi 链路带 IPv6 → 直连 87–122ms）；`mifi-usb-test` 开 IPv6、`M245_A953` IPv4 度量 800（USB 升为主用）；README/CHECKLIST 同步 | 用户报障平板连本机卡；实测排除丢包与 API 端点（0% / 50-50 成功），定位到链路选择（IPv6 决定直连或中继）与 Wi-Fi 空口抖动 |
 | 2026-11-19 | 新增 §6.10（`ts.net → 199.247.155.53` 归属结论，自 TODO.md 待办 5 迁入）；「同期部署的临时调试件」一行更新为已移入 `~/.local/state/vpn/attic-20261119/` | 用户指示清理 TODO.md 已完成条目；已关闭条目的结论迁入库防失忆 |
 | 2026-11-18（五） | 封锁特征测定入库：段级（.1/.216/.217 三样本全灭）、仅 TCP 全端口（timeout 非 refused）、入向过滤（VPS 端 syn-recv 半开连接 = SYN 去程通、SYN-ACK 回程丢）、出国 TCP 基线正常（derp20b 对照）；结论"换端口同样无意义"；提出 UDP 类协议为唯一可能立刻生效的替代（未授权不实施） | 用户要求弄清封锁特征与原因；探测遵守 11-13 教训（不做端口段扫描，样本点 3 个） |
 | 2026-11-18（四） | 主出口处置决策入库：不换 IP/端口、等自愈自动切回；核验自动切回链在位（`AUTO_FAILOVER=1` 在 `~/.config/vpn/vpn.conf`、`vpn-health.timer` 每 3 分钟跑 `vpnctl check`、backup 模式下持续探测主出口）；注明切回静默（NOTIFY=0），可查 journalctl -t vpn-health | 用户拍板"换 IP 不可能，等正门恢复自动切换"；核验中发现 systemd unit 无该开关曾误判，实为 vpn.conf 配置点 |
