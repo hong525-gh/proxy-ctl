@@ -1,6 +1,6 @@
 # net-failover：有线优先 + 数据面探测降权
 
-- 版本：1.0（设计定稿，脚本与单元在仓库内，待 root 安装与实机验收）
+- 版本：1.1（1.0 安装验收时发现 USB 重枚举窗口；1.1 改为长时间缺席才复位度量）
 - 日期：2026-12-03
 - 状态：已实施（离线测试通过），未安装到系统
 - 关联文档：[VPS Tailscale Exit Node 与远程访问架构](../vps-tailscale-exit-node.md) §6.11、§6.12；[CHECKLIST](../../CHECKLIST.md)
@@ -51,7 +51,7 @@ How: IP 字面量 + 绑定接口探测 → 连续判定 → `nmcli` 改 metric +
 | normal | 连续 2 次失败，但 WiFi 未连接/探测失败 | 无（日志记录原因，不制造更坏的结果） |
 | demoted | 连续 2 次成功，且距上次降权 ≥ 60 s | promote |
 | demoted | 其他 | 无 |
-| 任意 | 有线连接不再激活（拔掉/被用户断开） | 若处于 demoted，复位 metric 为 700 / -1 |
+| 任意 | 有线连接不再激活（拔掉/被用户断开/USB 重枚举） | demoted 时**保持**降权；缺席满 600 s 才复位 metric 为 700 / -1 |
 
 探测口径（遵守 11-13 的"先 IP 字面量后域名"教训）：
 
@@ -64,6 +64,8 @@ ping -I <iface> -c 1 -W 2 -q 180.76.76.76
 - 不走代理：`ping` 不读代理环境变量，天然绕开 GNOME 系统代理 → xray/sing-box 的依赖链。
 - 绑定接口：不依赖当前默认路由，被测链路即使不是默认路由也能测。
 
+**为什么"不活跃"不立刻复位**（1.1，2026-12-03 实机发现）：USB 网卡会重枚举。验收时 07:47:47 降权后，07:48:13 设备 `unmanaged`（`rndis_host ... unregister`），07:48:20 以 `enp0s20f0u4u1` 重新出现并自动接回同一 profile。1.0 在 07:48:19 看到"不活跃"就把 metric 复位成 700，于是一秒后接回的死链路又抢走默认路由——13 次/天的重枚举会把"自动恢复"变成"每 10 秒断一次"。1.1 改为：不活跃只开始计时，连续缺席 600 秒才复位；这段时间里链路回来仍带着 20000，探测通过后才 promote。
+
 降权为什么要**同时改 IPv6**：`ipv6.route-metric` 为 `-1`（auto）时，NM 给以太网 RA 默认路由的度量是 100、WiFi 是 600 —— IPv6 默认路由本来就偏有线，只改 IPv4 会让 Tailscale 仍挂在死链上。因此 demote 把两族一起抬到 20000，promote 恢复 `700` 与 `-1`。
 
 ## 5. 实现
@@ -73,7 +75,7 @@ ping -I <iface> -c 1 -W 2 -q 180.76.76.76
 | `net-failover.sh` | 看门狗本体（常驻循环）；`update_state` 为纯判定函数，便于离线测试 |
 | `net-failover.service` | systemd system unit，`After=NetworkManager.service`，`Restart=always` |
 | `install.sh` | 安装/卸载（需 root）；`--uninstall` 会停服务并把 metric 复位 |
-| `test_net_failover.sh` | 离线测试 15 项：状态机 7 例 + 设备解析 2 例 + 探测 2 例 + 默认路由 3 例 + metric 命令 1 例 |
+| `test_net_failover.sh` | 离线测试 18 项：状态机 7 例 + 不活跃处理 3 例 + 设备解析 2 例 + 探测 2 例 + 默认路由 3 例 + metric 命令 1 例 |
 
 安装路径（SELinux Enforcing 下必须避开 `lib_t`）：
 
@@ -95,6 +97,7 @@ INTERVAL=5
 FAIL_THRESHOLD=2
 OK_THRESHOLD=2
 PROMOTE_COOLDOWN=60
+INACTIVE_RESET=600
 ```
 
 降权动作与兜底：
@@ -142,4 +145,5 @@ sudo ./install.sh --uninstall    # 停服务、删单元、metric 复位 700 / -
 
 ## 9. 变更记录
 
+- 2026-12-03（v1.1）— What: `inactive_tick` + `INACTIVE_RESET=600`：有线不活跃不再立刻复位度量，缺席满 600 秒才复位；`install.sh` 改为 `enable` + `restart`（重装才能换上新脚本）；测试 15→18 项。| Why: 1.0 安装后实测，07:48:13 USB 重枚举、07:48:19 脚本复位 metric=700、07:48:20 新设备 `enp0s20f0u4u1` 自动接回并抢走默认路由；若链路仍假死，每次重枚举都会造成一次 10 秒级断网。| Who: 用户执行安装并贴日志 → 助手定位与修复。| When: 2026-12-03. | Where: `10_design/net-failover/{net-failover.sh,install.sh,test_net_failover.sh,design.md}`、`10_design/vps-tailscale-exit-node.md` §6.12、`README.md`。| How: 状态机加"不活跃计时"分支并补 3 项离线断言；安装改为强制重启服务。回滚：revert 本次合并并重装。
 - 2026-12-03 — What: 新增 `10_design/net-failover/`（design.md + net-failover.sh + net-failover.service + install.sh + test_net_failover.sh）；README、CHECKLIST、vps 文档 §6.12 同步。| Why: 2026-12-03 有线假死导致整机断网 43 分钟，需在保持有线优先的前提下自动切换。| Who: 用户确认方案 → 助手设计与实施。| When: 2026-12-03. | Where: `10_design/net-failover/`、`README.md`、`CHECKLIST.md`、`10_design/vps-tailscale-exit-node.md`。| How: 先写设计再落代码；离线测试全绿后合并；安装（root）由用户执行。回滚：`install.sh --uninstall` + revert 合并提交。

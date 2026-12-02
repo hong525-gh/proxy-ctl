@@ -48,7 +48,9 @@ case ${1:-} in
     install -Dm644 "$HERE/design.md" "$DOCDIR/design.md"
     install -Dm644 "$HERE/net-failover.service" "$UNIT"
     systemctl daemon-reload
-    systemctl enable --now net-failover.service
+    systemctl enable net-failover.service
+    # restart (not just enable --now): a reinstall must pick up the new script
+    systemctl restart net-failover.service
     echo "net-failover installed; follow it with: journalctl -u net-failover -f"
     ;;
   *)

@@ -23,12 +23,18 @@ INTERVAL=5
 FAIL_THRESHOLD=2
 OK_THRESHOLD=2
 PROMOTE_COOLDOWN=60
+# A USB re-enumeration takes a few seconds (observed 07:48:13-07:48:20 on
+# 2026-12-03, enp0s20f0u4u2 -> enp0s20f0u4u1). Resetting the metrics the
+# moment the device disappears would re-arm a dead link as the default
+# route the second it comes back, so only a long absence resets the state.
+INACTIVE_RESET=600
 
 MODE=normal
 ACTION=none
 FAILS=0
 OKS=0
 DEMOTED_AT=0
+INACTIVE_SINCE=0
 WIRED_DEV=""
 
 log() { printf 'net-failover: %s\n' "$*"; }
@@ -96,6 +102,24 @@ update_state() {  # update_state <probe_ok:0|1> <wifi_ok:0|1>
   fi
 }
 
+# Called when the wired device is not active. Keeps the demoted state across a
+# short re-enumeration, and only resets after a long absence (unplugged for
+# good, user turned the link off) so the profile does not stay demoted forever.
+inactive_tick() {
+  ACTION=none
+  if [[ $MODE != demoted ]]; then
+    INACTIVE_SINCE=0
+    return
+  fi
+  local now
+  now=$(date +%s)
+  if [[ $INACTIVE_SINCE == 0 ]]; then
+    INACTIVE_SINCE=$now
+  elif ((now - INACTIVE_SINCE >= INACTIVE_RESET)); then
+    ACTION=reset
+  fi
+}
+
 apply_action() {  # apply_action <demote|promote>
   case $1 in
     demote)
@@ -142,16 +166,19 @@ main() {
   while :; do
     WIRED_DEV=$(wired_dev)
     if [[ -z $WIRED_DEV ]]; then
-      if [[ $MODE == demoted ]]; then
-        log "wired link is not active; resetting metrics to normal"
+      inactive_tick
+      if [[ $ACTION == reset ]]; then
+        log "wired link absent for ${INACTIVE_RESET}s; resetting metrics to normal"
         set_metrics "$NORMAL_V4_METRIC" "$NORMAL_V6_METRIC"
         MODE=normal
+        INACTIVE_SINCE=0
       fi
       FAILS=0
       OKS=0
       sleep "$INTERVAL"
       continue
     fi
+    INACTIVE_SINCE=0
 
     ok=0
     wifi=0
