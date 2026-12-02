@@ -171,6 +171,11 @@ for ib in config["inbounds"]:
 for rs in config["route"]["rule_set"]:
     rs["path"] = rs["path"].replace("__RULESET_DIR__", ruleset_dir)
 config["route"]["final"] = first_proxy_tag
+# The Google override rule (design §7.8) follows the default outbound instead
+# of a fixed tag, so primary/backup mode is preserved.
+for rule in config["route"]["rules"]:
+    if rule.get("outbound") == "__FINAL_OUTBOUND__":
+        rule["outbound"] = first_proxy_tag
 
 payload = json.dumps(config, indent=2).encode()
 fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -264,6 +269,24 @@ check(pins.get("ts-in") == "proxy-ts", "ts-in pin wrong")
 check(pins.get("probe-in") == "proxy", "probe-in pin wrong")
 check(pins.get("bk-in") == "proxy-backup", "bk-in pin wrong")
 
+# Google override rule (design §7.8): must exist, must come before the CN
+# rule-sets, and must follow route.final instead of a fixed tag.
+google_rules = [r for r in config["route"]["rules"]
+                if "google.com" in r.get("domain", [])
+                and ".google.com" in r.get("domain_suffix", [])]
+check(bool(google_rules), "google override rule missing (design §7.8)")
+if google_rules:
+    gr = google_rules[0]
+    check(gr.get("outbound") == config["route"]["final"],
+          "google override outbound %r != route.final %r"
+          % (gr.get("outbound"), config["route"]["final"]))
+    cn_index = next((i for i, r in enumerate(config["route"]["rules"])
+                     if "geosite-cn" in r.get("rule_set", [])), None)
+    check(cn_index is not None and config["route"]["rules"].index(gr) < cn_index,
+          "google override rule must precede geosite-cn")
+check("__FINAL_OUTBOUND__" not in json.dumps(config),
+      "unresolved __FINAL_OUTBOUND__ placeholder in the runtime config")
+
 for rs in config["route"]["rule_set"]:
     check(rs.get("type") == "local", "rule-set %s not local" % rs.get("tag"))
     check(os.path.isfile(rs.get("path", "")), "rule-set file missing: %s" % rs.get("tag"))
@@ -281,6 +304,64 @@ PYEOF
   [[ -x $BIN_CURRENT ]] || die "sing-box binary missing"
   "$BIN_CURRENT" check -c "$cfg"
   echo "sing-box check: ok"
+
+  # Google coverage audit (design §7.8, SB-R13): geosite-cn ships a batch of
+  # "reachable from China" Google domains. Without the override rule they leave
+  # via `direct` with the real public IP (and hang). Decompile the rule-set and
+  # fail closed when a Google domain is not covered by the override rule.
+  python3 - "$cfg" "$BIN_CURRENT" <<'PYEOF'
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+cfg_path, binary = sys.argv[1], sys.argv[2]
+with open(cfg_path) as fh:
+    config = json.load(fh)
+rules = config["route"]["rules"]
+
+override = next((r for r in rules
+                 if "google.com" in r.get("domain", [])
+                 and ".google.com" in r.get("domain_suffix", [])), None)
+if override is None:
+    sys.exit("google audit: override rule missing")
+exact = set(override.get("domain", []))
+suffixes = [s for s in override.get("domain_suffix", []) if s.startswith(".")]
+
+def is_google(name):
+    return "google" in name or name == "gstatic.com" or name.endswith(".gstatic.com")
+
+def china_local(name):
+    # Google's China-localised services (google.cn, *-cn.com) stay direct.
+    return name.endswith(".cn") or "-cn." in name
+
+def covered(name):
+    return name in exact or any(name.endswith(s) for s in suffixes)
+
+rs_path = next(r["path"] for r in config["route"]["rule_set"] if r["tag"] == "geosite-cn")
+with tempfile.TemporaryDirectory() as td:
+    out = os.path.join(td, "geosite-cn.json")
+    subprocess.run([binary, "rule-set", "decompile", rs_path, "-o", out],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with open(out) as fh:
+        cn = json.load(fh)
+
+total = 0
+missing = []
+for rule in cn.get("rules", []):
+    for key in ("domain", "domain_suffix"):
+        for name in rule.get(key, []):
+            if not is_google(name) or china_local(name):
+                continue
+            total += 1
+            if not covered(name):
+                missing.append(name)
+if missing:
+    sys.exit("google audit: %d Google domain(s) in geosite-cn still route direct: %s"
+             % (len(missing), ", ".join(sorted(set(missing))[:8])))
+print("google audit: ok (%d geosite-cn Google domains covered by the override rule)" % total)
+PYEOF
 }
 
 # Scrub server addresses from log lines: sing-box writes `dial tcp <server>:<port>`

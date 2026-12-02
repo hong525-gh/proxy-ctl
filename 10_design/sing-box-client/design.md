@@ -142,6 +142,9 @@ staging 与生产使用同一套角色、两组端口。staging 只用于验证�
 5. 代理路径只允许 IPv4：国内和内网 IPv6 仍直连，其余 IPv6 在规则阶段快速失败。
 6. 未匹配流量走当前默认出口（`proxy` 或 `proxy-backup`）。
 7. 不恢复已删除的 Telegram/Google 固定 pin；它们跟随默认出口，避免 backup 模式下被钉在失效出口上。
+8. **Google 自有域名显式覆盖（2026-12-02）**：在 `geosite-cn` 之前插入一条 `domain` + `domain_suffix` 覆盖规则，把 Google 自有域名路由到**当前默认出口**（模板写 `__FINAL_OUTBOUND__`，生成时替换为与 `route.final` 相同的 tag，因此不改变主备模式，也不构成固定 pin）。覆盖范围：`google.com`、`google.com.hk`、`googleapis.com`、`gstatic.com`、`googleusercontent.com`、`googlevideo.com`、`googleadservices.com`、`googleads.com`、`googletraveladservices.com`、`google-analytics.com`、`googleanalytics.com`、`googlesyndication.com`、`googletagmanager.com`、`googletagservices.com`、`googleoptimize.com`、`googleflights.net`（16 个域；`domain` 写裸域、`domain_suffix` 写带前导点的形式，因此裸域与子域都被覆盖）。`-cn` 变体（`google.cn`、`googleapis-cn.com`、`google-analytics-cn.com` 等）是 Google 的中国本地服务，仍按 `geosite-cn` 直连，不进入覆盖范围。
+
+   原因（2026-12-02 实测）：`geosite-cn.srs` 把一批"在中国可直连"的 Google 域名收进了国内直连表——反编译后可见 `dl.google.com`、`fonts.googleapis.com`、`fonts.gstatic.com`、`clientservices.googleapis.com`、`safebrowsing.googleapis.com`、`www.gstatic.com`、`google-analytics.com`、`googleadservices.com` 等 60 余条。这些域名命中 `geosite-cn` 后走 `direct`，而本机直连这些 Google 目标又被阻断（实测 6s 超时），结果是：Chrome 的更新/安全浏览/字体资源请求既失效，又带着真实公网 IP 出网。浏览器访问 Google 页面时，页面静态资源（`www.gstatic.com` 等）正是走这条直连路径，等于在代理会话中向 Google 暴露真实 IP。覆盖规则让这些请求跟随默认出口，与 §7 第 7 条"不固定 pin"并不冲突：出站仍由 `route.final` 决定。
 
 ### 7.1 规则集来源
 
@@ -355,6 +358,7 @@ staging 不影响现有系统代理。回滚动作：
 | SB-R10 | 自动 failover 过早引入新故障面 | staging 不自动切换；生产先手动，观察后再启用 |
 | SB-R11 | 回滚时 xray 配置已变 | 切换前记录 xray 配置哈希；staging 期间修改 xray 配置需重新生成并复测 |
 | SB-R12 | sing-box 供应链问题 | 官方 stable、60 天冷却、SHA256、证据文件、不自动更新 |
+| SB-R13 | `geosite-cn` 内含 Google 域名，导致真实 IP 直连出网且请求挂死 | 模板加 Google 覆盖规则；`validate` 反编译 `geosite-cn.srs` 逐条断言 Google 域名被覆盖，未覆盖即拒绝启动；`test_singboxctl.sh` 用删掉覆盖规则的模板做负向回归测试 |
 
 ## 15. 验收清单
 
@@ -381,6 +385,7 @@ staging 不影响现有系统代理。回滚动作：
 - [x] 主备模式与切换前 xray 当前模式一致（`route.final=proxy-backup`，与 xray 出站顺序派生一致）。
 - [x] 国内目标直连成功（baidu 200 ×3，journal 显示 `outbound/direct[direct]`）。
 - [x] IPv6 代理路径快速失败（IPv6 字面量经 socks 0.011s 被 SOCKS 拒绝）。
+- [x] Google 覆盖规则生效（2026-12-02）：经 socks 入站请求 `safebrowsing.googleapis.com`、`www.gstatic.com` 等原直连域名后，journal 显示 `outbound/vless[proxy-backup]`，不再出现 `outbound/direct[direct]`；`validate` 的覆盖审计在删掉覆盖规则的模板上拒绝启动（负向回归测试）。
 - [x] 日志扫描未发现敏感值（scrub 过滤器上线后 12 个敏感值全部未命中；上线前的泄漏事件见证据文件）。
 - [x] staging 回滚后 xray 状态完全不变（2026-11-19 回滚演练实测：停止测试单元后 xray 服务状态、10808～10811 监听、源配置 SHA256 与停止前逐项一致，staging 端口全部释放；恢复启动后探针 204）。
 
@@ -431,6 +436,8 @@ staging 不影响现有系统代理。回滚动作：
 5. 只有在客户端方案 B 稳定后，才讨论 VPS 服务端是否也迁移到 sing-box。
 
 ## 17. 变更记录
+
+- 2026-12-02 — What: 新增 Google 自有域名覆盖规则（§7 第 8 条）：模板在 `geosite-cn` 之前插入 `domain`/`domain_suffix` 规则，把 16 个 Google 域路由到 `__FINAL_OUTBOUND__`；生成器把该占位符替换为与 `route.final` 相同的 tag；`validate` 增加静态检查（规则存在、位于 CN 规则之前、占位符已替换）与规则集审计（反编译 `geosite-cn.srs`，凡 Google 域名未被覆盖即报错）；`test_singboxctl.sh` 增 3 项断言 + 1 项负向回归测试；§14 增 SB-R13，§15.2 增验收项。 | Why: 用户报"Chrome 无痕访问 Google 时被定位到深圳"；排查发现 `geosite-cn.srs` 收录 60 余条 Google 域名（`dl.google.com`、`fonts.googleapis.com`、`clientservices.googleapis.com`、`safebrowsing.googleapis.com`、`www.gstatic.com` 等），它们命中 `geosite-cn` 后走 `direct`，本机直连又被阻断（实测 6s 超时），Google 页面静态资源因此带着真实 IP（112.97.204.9，广东深圳联通）出网。 | Who: user report -> assistant diagnosed and executed. | When: 2026-12-02 10:0x. | Where: `10_design/sing-box-client/{config.template.json,singboxctl.sh,test_singboxctl.sh,design.md}`；运行态 `/run/user/1000/sing-box-client/config-production.json` 与服务 `sing-box-client.service`。 | How: 文档先行（§7 先改）→ 改模板与生成器 → 改校验与测试 → 离线测试全绿 → 重新生成生产配置并重启服务 → journal 复核 Google 域名出队为 `outbound/vless[proxy-backup]`；blast radius 仅 Google 域名分流（16 个域及其子域），不改变主备模式、端口与凭据路径（rollback: revert 本次合并并重启服务，或 `vpnctl on` 整体回退 xray）。
 
 - 2026-11-19 — What: 修复 tailnet 流量误入代理——模板在 `ip_is_private` 后显式新增 `ip_cidr 100.64.0.0/10 → direct` 与 `domain_suffix .ts.net → direct` 两条 route rule；§7 第 3 条改写为显式要求；`test_singboxctl.sh` 结构断言新增 tailnet/ts.net direct 一项。 | Why: 生产实测 `http://100.105.202.118:8080/quiz` 变慢（3.19s+），journal 显示请求经 `proxy-backup` 绕 VPS 发夹回本机；根因是 `ip_is_private` 不含 CGNAT `100.64.0.0/10`，SB-R7 实现遗漏。 | Who: user report -> assistant executed. | When: 2026-11-19 22:14. | Where: `10_design/sing-box-client/{config.template.json,test_singboxctl.sh,design.md}`；证据 `~/.local/state/sing-box-client/cutover/2026-11-19-tailnet-direct-fix.md`。 | How: 文档先行（§7 先改）再改模板与测试；16/16 测试 + production validate 全绿后重启 `sing-box-client.service`；实测 quiz 0.189s 且 journal 显示 `outbound/direct[direct]`；blast radius 限 sing-box 路由表 (rollback: revert 本次提交并重启服务，或 `vpnctl on` 整体回退 xray)。
 

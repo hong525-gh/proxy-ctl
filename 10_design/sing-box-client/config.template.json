@@ -87,6 +87,46 @@
         "outbound": "direct"
       },
       {
+        "domain": [
+          "google.com",
+          "google.com.hk",
+          "googleapis.com",
+          "gstatic.com",
+          "googleusercontent.com",
+          "googlevideo.com",
+          "googleadservices.com",
+          "googleads.com",
+          "googletraveladservices.com",
+          "google-analytics.com",
+          "googleanalytics.com",
+          "googlesyndication.com",
+          "googletagmanager.com",
+          "googletagservices.com",
+          "googleoptimize.com",
+          "googleflights.net"
+        ],
+        "domain_suffix": [
+          ".google.com",
+          ".google.com.hk",
+          ".googleapis.com",
+          ".gstatic.com",
+          ".googleusercontent.com",
+          ".googlevideo.com",
+          ".googleadservices.com",
+          ".googleads.com",
+          ".googletraveladservices.com",
+          ".google-analytics.com",
+          ".googleanalytics.com",
+          ".googlesyndication.com",
+          ".googletagmanager.com",
+          ".googletagservices.com",
+          ".googleoptimize.com",
+          ".googleflights.net"
+        ],
+        "action": "route",
+        "outbound": "__FINAL_OUTBOUND__"
+      },
+      {
         "rule_set": ["geosite-cn"],
         "action": "route",
         "outbound": "direct"
