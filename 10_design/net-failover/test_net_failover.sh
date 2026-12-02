@@ -61,6 +61,7 @@ reset_state() {
   FAILS=0
   OKS=0
   DEMOTED_AT=0
+  INACTIVE_SINCE=0
   WIRED_DEV=enp0s20f0u4u2
 }
 
@@ -110,6 +111,23 @@ update_state 1 0
 update_state 0 0
 [[ $OKS -eq 0 ]] \
   && ok "a failed probe resets the success counter" || bad "success counter not reset: $OKS"
+
+# --- 1b. inactivity handling (USB re-enumeration window) -----------------
+reset_state
+MODE=demoted
+inactive_tick
+[[ $ACTION == none && $INACTIVE_SINCE -gt 0 ]] \
+  && ok "first inactive tick keeps the demoted state" || bad "inactive tick reset too early: $ACTION/$INACTIVE_SINCE"
+
+INACTIVE_SINCE=$(($(date +%s) - 700))
+inactive_tick
+[[ $ACTION == reset ]] \
+  && ok "a long absence resets the metrics" || bad "expected reset after long absence, got $ACTION"
+
+reset_state
+inactive_tick
+[[ $ACTION == none && $INACTIVE_SINCE -eq 0 ]] \
+  && ok "normal state ignores inactivity" || bad "normal state touched INACTIVE_SINCE: $INACTIVE_SINCE"
 
 # --- 2. wired device resolution -----------------------------------------
 printf '%s\n' \
