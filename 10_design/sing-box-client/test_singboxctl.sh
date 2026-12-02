@@ -153,6 +153,27 @@ ts_rules = [r for r in c["route"]["rules"] if ".ts.net" in r.get("domain_suffix"
 assert ts_rules and ts_rules[0]["outbound"] == "direct", "ts.net direct missing"
 PYEOF
 
+# --- Google domains must not fall through to direct (design §7.8) -------------
+python3 - "$cfg" <<'PYEOF' && ok "google override precedes geosite-cn and follows route.final" \
+                          || bad "google override precedes geosite-cn and follows route.final"
+import json
+import sys
+
+with open(sys.argv[1]) as fh:
+    c = json.load(fh)
+rules = c["route"]["rules"]
+g = [r for r in rules
+     if "google.com" in r.get("domain", [])
+     and ".google.com" in r.get("domain_suffix", [])]
+assert g, "google override rule missing"
+cn_index = next(i for i, r in enumerate(rules) if "geosite-cn" in r.get("rule_set", []))
+assert rules.index(g[0]) < cn_index, "google override must precede geosite-cn"
+assert g[0]["outbound"] == c["route"]["final"], g[0]["outbound"]
+assert "__FINAL_OUTBOUND__" not in json.dumps(c), "unresolved placeholder"
+for needed in (".googleapis.com", ".gstatic.com", ".google-analytics.com"):
+    assert needed in g[0]["domain_suffix"], needed
+PYEOF
+
 # --- scrub replaces server addresses ------------------------------------------
 scrubbed=$(printf 'ERROR connection: dial tcp %s:8443: i/o timeout\nINFO inbound ok\n' "$DUMMY_ADDR_MAIN" \
   | SINGBOXCTL_XRAY_CONFIG="$TMP/xray-backup-first.json" bash "$REPO/singboxctl.sh" scrub)
@@ -228,6 +249,33 @@ if [[ -x $HOME/.local/lib/sing-box/current/sing-box \
   echo "$val_out" | grep -q 'sing-box check: ok' \
     && ok "validate: sing-box check passes" \
     || bad "validate: sing-box check passes"
+  echo "$val_out" | grep -q 'google audit: ok' \
+    && ok "validate: google coverage audit passes" \
+    || bad "validate: google coverage audit passes"
+
+  # Negative regression (design §7.8, SB-R13): a template without the override
+  # rule must be rejected, otherwise geosite-cn sends Google traffic direct.
+  python3 - "$REPO/config.template.json" "$TMP/template-nogoogle.json" <<'PYEOF'
+import json
+import sys
+
+src, dst = sys.argv[1], sys.argv[2]
+with open(src) as fh:
+    c = json.load(fh)
+c["route"]["rules"] = [r for r in c["route"]["rules"]
+                       if "google.com" not in r.get("domain", [])]
+with open(dst, "w") as fh:
+    json.dump(c, fh)
+PYEOF
+  if SINGBOXCTL_TEMPLATE="$TMP/template-nogoogle.json" \
+     SINGBOXCTL_XRAY_CONFIG="$TMP/xray-backup-first.json" \
+     bash "$REPO/singboxctl.sh" validate >"$TMP/nogoogle.out" 2>&1; then
+    bad "validate refuses a template without the Google override rule"
+  elif grep -q 'google override rule missing' "$TMP/nogoogle.out"; then
+    ok "validate refuses a template without the Google override rule"
+  else
+    bad "validate refuses a template without the Google override rule (unexpected error)"
+  fi
   vleak=0
   for secret in "$DUMMY_UUID" "$DUMMY_PK" "$DUMMY_SID" "$DUMMY_ADDR_MAIN" "$DUMMY_ADDR_BK"; do
     if echo "$val_out" | grep -qF "$secret"; then vleak=1; fi
@@ -235,6 +283,8 @@ if [[ -x $HOME/.local/lib/sing-box/current/sing-box \
   [[ $vleak == 0 ]] && ok "validate output contains no secrets" \
                     || bad "validate output contains no secrets"
 else
+  skip "validate: real sing-box binary/rule-sets not installed"
+  skip "validate: real sing-box binary/rule-sets not installed"
   skip "validate: real sing-box binary/rule-sets not installed"
   skip "validate: real sing-box binary/rule-sets not installed"
   skip "validate: real sing-box binary/rule-sets not installed"

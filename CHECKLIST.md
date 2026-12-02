@@ -16,3 +16,9 @@
   - 根因：`mifi-usb-test` 的 `ipv6.method: disabled`，本机无全局 IPv6；平板只有 IPv4 时没有可直连的地址族。
   - 修复：`nmcli con mod mifi-usb-test ipv6.method auto` + `nmcli dev reapply enp0s20f0u4u2`；IPv4 默认改走 USB（`M245_A953` 度量 800）。
   - 本应拦住它的检查：上述①–③（此前只测了 ping 丢包与 API 成功率，未看 direct/relay 与地址族）。
+
+- [ ] **规则集内容审计类**（2026-12-02，geosite-cn 内含 Google 域名）：改分流模板或更新规则集后，**反编译规则集抽查**关键域名落在哪条分支，不能只看规则顺序想当然——`geosite-cn.srs` 收录了 60 余条"在中国可直连"的 Google 域名（`dl.google.com`、`fonts.googleapis.com`、`fonts.gstatic.com`、`clientservices.googleapis.com`、`safebrowsing.googleapis.com`、`www.gstatic.com`、`google-analytics.com`、`googleadservices.com` 等），域名规则先于 `geoip-cn` 命中，这些请求走 `direct` 并带真实公网 IP 出网，而本机直连 Google 又被阻断（实测 6s 超时）。检查方法：`sing-box rule-set decompile geosite-cn.srs` + 对代表域名 `grep`，或跑 `singboxctl.sh validate` 的 Google 覆盖审计（未覆盖即拒绝启动）。
+  - 症状：Chrome 无痕访问 Google 被定位到真实城市；journal 显示 `safebrowsing.googleapis.com` / `www.gstatic.com` 等 `outbound/direct[direct]` 且请求超时。
+  - 根因：`geosite-cn` 的域名规则先命中，`direct` 出站带真实 IP；2026-11-18 条目把同一症状归因于"DNS 污染 + geoip 叠加"，本次实测更正为**域名规则命中**。
+  - 修复：模板在 `geosite-cn` 之前加 Google 覆盖规则（跟随 `route.final`，不固定 tag）；`validate` 增加静态检查 + 反编译审计；`test_singboxctl.sh` 增正向断言与"删掉覆盖规则必须拒绝启动"的负向回归测试。
+  - 本应拦住它的检查：规则集反编译抽查 + 改模板后对关键域名做一次 journal 出队复核。
