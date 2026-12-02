@@ -1,3 +1,4 @@
 {
+  "WebRtcIPHandling": "disable_non_proxied_udp",
   "WebRtcIPHandlingPolicy": "disable_non_proxied_udp"
 }

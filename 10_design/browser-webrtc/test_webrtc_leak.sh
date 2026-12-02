@@ -115,6 +115,12 @@ installed_leak=$(printf '%s\n' "$installed" | public_srflx | sort -u)
 if [[ -n $installed_leak ]]; then
   echo "installed:  LEAK -> $(echo "$installed_leak" | tr '\n' ' ')"
   echo
+  if compgen -G "/etc/opt/chrome/policies/managed/*.json" >/dev/null; then
+    echo "hint: a Chrome policy file exists but is not taking effect — the policy"
+    echo "      name must match this Chrome version (WebRtcIPHandling for 157;"
+    echo "      older builds use WebRtcIPHandlingPolicy). Check chrome://policy."
+    echo
+  fi
   echo "FAIL: the real profile still exposes the public IP over WebRTC."
   exit 1
 fi
