@@ -94,11 +94,17 @@ echo "chrome: $CHROME"
 echo "proxy:  ${PROXY:-<none>}"
 echo
 
+# A system-wide policy applies to every profile, so once it is installed the
+# control probe cannot leak any more. Say that instead of pretending the
+# harness is broken.
+policy_file=$(ls /etc/opt/chrome/policies/managed/*.json 2>/dev/null | head -1)
 mkdir -p "$WORK/prof-control"
 control=$(probe "$WORK/prof-control" | grep -oE 'candidate:[^<]*')
 control_leak=$(printf '%s\n' "$control" | public_srflx | sort -u)
 if [[ -n $control_leak ]]; then
   echo "control:    LEAK VISIBLE -> $(echo "$control_leak" | tr '\n' ' ')"
+elif [[ -n $policy_file ]]; then
+  echo "control:    blocked by system policy $policy_file (expected; control is only meaningful before the policy is installed)"
 else
   echo "control:    no public srflx candidate (harness cannot see a leak; result is inconclusive)"
 fi
@@ -115,7 +121,7 @@ installed_leak=$(printf '%s\n' "$installed" | public_srflx | sort -u)
 if [[ -n $installed_leak ]]; then
   echo "installed:  LEAK -> $(echo "$installed_leak" | tr '\n' ' ')"
   echo
-  if compgen -G "/etc/opt/chrome/policies/managed/*.json" >/dev/null; then
+  if [[ -n $policy_file ]]; then
     echo "hint: a Chrome policy file exists but is not taking effect — the policy"
     echo "      name must match this Chrome version (WebRtcIPHandling for 157;"
     echo "      older builds use WebRtcIPHandlingPolicy). Check chrome://policy."
