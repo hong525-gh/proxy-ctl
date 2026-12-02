@@ -22,3 +22,9 @@
   - 根因：`geosite-cn` 的域名规则先命中，`direct` 出站带真实 IP；2026-11-18 条目把同一症状归因于"DNS 污染 + geoip 叠加"，本次实测更正为**域名规则命中**。
   - 修复：模板在 `geosite-cn` 之前加 Google 覆盖规则（跟随 `route.final`，不固定 tag）；`validate` 增加静态检查 + 反编译审计；`test_singboxctl.sh` 增正向断言与"删掉覆盖规则必须拒绝启动"的负向回归测试。
   - 本应拦住它的检查：规则集反编译抽查 + 改模板后对关键域名做一次 journal 出队复核。
+
+- [ ] **浏览器真实 IP 泄漏类**（2026-12-02，WebRTC）：只要代理是 SOCKS/HTTP 而不是 TUN，"代理已开"不等于"没有真实 IP 泄漏"——先分清三条通道：① HTTP(S) 走代理；② WebRTC/ICE 走 UDP 直连（`RTCPeerConnection` 一发 STUN 就拿到真实公网 IP）；③ 浏览器自身后台域名（safebrowsing/update）可能被分流规则送去直连。检查方法：跑 `10_design/browser-webrtc/test_webrtc_leak.sh`（控制组必须能看到真实 `srflx` 地址，加固组不得出现），并在 `chrome://policy` 确认 `WebRtcIPHandlingPolicy`。
+  - 症状：Chrome 无痕访问境外站点仍被定位到真实城市；`chrome://webrtc-internals` 或测试页出现公网 `srflx` 候选。
+  - 根因：WebRTC ICE 不经代理，无痕模式只隔离存储不改变网络路径；命令行开关 `--force-webrtc-ip-handling-policy` 与用户目录 policy 文件均无效（实测）。
+  - 修复：Chrome 用 `/etc/opt/chrome/policies/managed/webrtc.json` 的 `WebRtcIPHandlingPolicy=disable_non_proxied_udp`；Firefox 用 profile 内 `user.js` 的 `media.peerconnection.ice.proxy_only=true`。
+  - 本应拦住它的检查：改代理方案后，用行为探针（而不是看配置）确认浏览器侧没有旁路通道。
