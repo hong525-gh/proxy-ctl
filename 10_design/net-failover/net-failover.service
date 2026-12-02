@@ -1,0 +1,14 @@
+[Unit]
+Description=net-failover: demote the USB-RNDIS uplink when its data plane dies
+Documentation=file:///usr/local/share/doc/net-failover/design.md
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/net-failover.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
