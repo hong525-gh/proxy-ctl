@@ -7,6 +7,11 @@
   - 根因：循环依赖死锁——蜂窝线路 UDP 阻断 → tailnet 仅剩 DERP；DERP/控制面经 GNOME 代理 → xray → 默认出站 = proxy-backup（tailnet，因主出口 8443 从本机不通而卡在 backup）→ 死锁；系统 DNS（MagicDNS→VPS）与 xray 非 cn DoH 同死。
   - 修复：当日回退 metric 700；①号结构修复 = tailscaled systemd drop-in 注入 `no_proxy`（见 vps 文档 2026-11-18 修订段）；根因与教训记入 `10_design/vps-tailscale-exit-node.md`。
   - 本应拦住它的检查：上述①–④（只做了 ICMP 预检，未验证 UDP/DNS/代理依赖链）。
+- [ ] **链路假死判读类**（2026-12-03，USB RNDIS 假死 43 分钟）：把某条链路当作默认路径、或排查"整机无网"之前，判定依据必须是**数据面探测**而不是链路状态——`carrier 1`、NM `activated`、DHCP 租约未变都不等于"有网"。最小检查：① `ping -I <iface> -c 2 <IP 字面量>`（国内、国外各一个，先 IP 后域名）；② `ip route` 与 `ip -6 route` 看默认路由落在哪条链路（双栈要一起看）；③ `nmcli -f ipv4.route-metric,ipv6.route-metric con show <profile>` 确认度量；④ 不把 NM 自带 connectivity check 当保障（Fedora 配 `fedoraproject.org`，300 s 一轮，本次 43 分钟内未降权）。
+  - 症状：WiFi 有租约、USB 链路 `activated`、carrier 1，但整机国内外网站全断；手动断开 USB 后立即恢复。
+  - 根因：USB 数据面停止转发而链路层未断；默认路由（IPv4 700、IPv6 RA 100）仍指向它。
+  - 修复：`10_design/net-failover/`（数据面探测 + 自动降权/回切，双栈一起改）+ 本项检查用于验收与排查。
+  - 本应拦住它的检查：①–④（本次只看了 NM 状态与租约，未做接口绑定探测）。
 - [ ] **DNS 兜底/解析器改动类**（2026-11-18，方案 B 实害回退）：给 DNS 加兜底解析器或钉解析器路径**之前**，先实测目标解析器的可达性与污染面——① 境外 DoH/IP 直连是否被墙（本例 `1.1.1.1:443` TCP FAIL、DoH 直连无响应）；② UDP:53 兜底对**境外域名**的回答是否会被 GFW 抢答污染，污染答案是否会与 geoip 分流叠加形成"→direct 挂死"（本例 gstatic `[socks -> direct]` 连续复现）。判定：污染注入比解析失败更危险，境外解析保持 fail-closed。
   - 本应拦住它的检查：改动前对目标解析器做直连 DoH/UDP 探测 + 对代表性境外域名做"兜底链解析→geoip 路由"端到端验证。
 - [ ] **「某类地址必须直连」实现核对类**（2026-11-19，tailnet 绕 VPS 发夹）：给代理工具写分流模板时，凡设计写了「X 类地址直连」，逐条对照模板规则清单核实实现，**不得假设**上游内置规则已覆盖——sing-box 的 `ip_is_private` 只含 RFC1918，**不含 CGNAT `100.64.0.0/10`（Tailscale 段）**，tailnet IP 落 `route.final` 绕 VPS 发夹回本机（quiz 3.19s+）。修复：模板显式 `ip_cidr 100.64.0.0/10 → direct` + `domain_suffix .ts.net → direct`；固化：`test_singboxctl.sh` 结构断言「tailnet/ts.net direct」。检查方法：设计条目 ↔ 模板规则逐条勾对 + 用该网段真实地址实测一次并看 journal 出队。

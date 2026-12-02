@@ -466,10 +466,23 @@ nmcli dev reapply wlo1              # IPv4 默认改走 USB（700），Wi-Fi 降
 
 ---
 
+## 6.12 2026-12-03 有线假死：carrier 在但不转发，整机断网 43 分钟
+
+**症状**：06:19 起整机无法访问任何网站（国内外一律），`tailscaled` 持续报 `connectivity impacted` 直到 07:01；WiFi 有租约（06:18，`192.168.0.105`），USB 有线 `enp0s20f0u4u2` 处于 `activated`、carrier 1、IPv4 `192.168.0.103`（11-26 的 DHCP 租约），journal 无掉线事件。07:02:26 用户手动断开 USB 后，NetworkManager 立即把 `M245_A953`（wlo1）设为 IPv4 默认，网络恢复。
+
+**根因**：USB RNDIS 路径的数据面假死——链路层与 DHCP 都正常，但不再转发。默认路由按度量压在这条路上（IPv4 700 < WiFi 800；IPv6 RA 100 < WiFi 600），于是全机流量进了死路。NM 自带的连通性检查（`/usr/lib/NetworkManager/conf.d/20-connectivity-fedora.conf`，`fedoraproject.org`，300 秒一轮）在 43 分钟里没有把默认路由挪走。
+
+**处置（2026-12-03）**：新增 `10_design/net-failover/` —— 常驻 systemd 单元用 `ping -I <iface>` 到 IP 字面量（223.5.5.5 / 180.76.76.76）做数据面探测；连续 2 次失败且 WiFi 数据面通过时，把 `mifi-usb-test` 的 `ipv4/ipv6 route-metric` 一起抬到 20000 并 `nmcli device reapply`（不断连接、不重连）；连续 2 次成功且过 60 秒冷却后恢复 700 / auto。设计、验收与回滚见该目录 `design.md`；安装需 root（`sudo ./install.sh`，用户执行）。降权前验证 WiFi 数据面、回切前验证有线数据面，同时满足 `CHECKLIST.md` 第 5 条"调整路由优先级前先验证依赖链"。
+
+**经验**：① 链路"在"≠"通"，判定必须走数据面；② 双栈要一起降权，只改 IPv4 会把 Tailscale 留在死掉的 IPv6 默认路由上；③ 降权优先用 metric + reapply，避免断连触发 USB 网卡重枚举（11-13 教训）；④ 同一条 M245 的 USB 与 WiFi 是两条独立路径，USB 假死时 WiFi 仍正常——这是本次能自动兜底的前提。
+
+---
+
 ## 7. 变更记录
 
 | 日期 | 改动 | 原因 |
 |------|------|------|
+| 2026-12-03 | 新增 §6.12（USB RNDIS 数据面假死 43 分钟：carrier/DHCP 正常但不转发，NM 300 s 连通性检查未降权）+ `10_design/net-failover/`（接口绑定 IP 探测、双栈 metric 降权/回切）；README/CHECKLIST 同步 | 用户报早晨整机断网、断开有线后恢复；证据见本节 |
 | 2026-11-27 | 新增 §6.11（平板经 Tailscale 连接本机变慢：`mifi-usb-test` 的 `ipv6.method: disabled` 使两端无共同地址族 → DERP 中继 0.5–4s；同一台 M245 的 Wi-Fi 链路带 IPv6 → 直连 87–122ms）；`mifi-usb-test` 开 IPv6、`M245_A953` IPv4 度量 800（USB 升为主用）；README/CHECKLIST 同步 | 用户报障平板连本机卡；实测排除丢包与 API 端点（0% / 50-50 成功），定位到链路选择（IPv6 决定直连或中继）与 Wi-Fi 空口抖动 |
 | 2026-11-19 | 新增 §6.10（`ts.net → 199.247.155.53` 归属结论，自 TODO.md 待办 5 迁入）；「同期部署的临时调试件」一行更新为已移入 `~/.local/state/vpn/attic-20261119/` | 用户指示清理 TODO.md 已完成条目；已关闭条目的结论迁入库防失忆 |
 | 2026-11-18（五） | 封锁特征测定入库：段级（.1/.216/.217 三样本全灭）、仅 TCP 全端口（timeout 非 refused）、入向过滤（VPS 端 syn-recv 半开连接 = SYN 去程通、SYN-ACK 回程丢）、出国 TCP 基线正常（derp20b 对照）；结论"换端口同样无意义"；提出 UDP 类协议为唯一可能立刻生效的替代（未授权不实施） | 用户要求弄清封锁特征与原因；探测遵守 11-13 教训（不做端口段扫描，样本点 3 个） |
