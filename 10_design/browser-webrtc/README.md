@@ -111,6 +111,25 @@ Chrome 策略路径的验证要看 `chrome://policy`；Firefox 的验证是打�
 自证方法：在同一个无痕窗口打开 `https://ipinfo.io`，显示 `156.238.127.216 / Hong Kong` 就说明请求走的是代理；
 Google 的“深圳宝安”只是它对这台香港服务器的定位。要换掉这个判定，只能换出口 IP，改客户端配置没用。
 
+### 3.1.1 决定性实验（2026-12-03 晚，推翻“证据不足”的质疑）
+
+早期结论只靠 News/YouTube 的 `gl` 字段间接推断，证据不够。补做的对照实验：
+
+1. 复制真实 Chrome 配置的 `Preferences`/`Local State` 到干净目录（**不复制任何 Cookie**），逐项检查确认
+   其中**没有任何地理数据**（16 处 `location` 均为扩展安装位置枚举）；
+2. 无头 Chrome 加载该配置、经 `127.0.0.1:10808` 代理渲染 `google.com/search?q=咖啡&hl=zh-CN`；
+3. 结果：页面顶部显示“📍 深圳市宝安区 · 选择区域”，地图与“地点”结果全部落在宝安沙井一带；
+4. 渲染后的 DOM（1.7 MB）里**没有 `uule=` 参数**——客户端没有向 Google 发送任何编码位置；
+5. 同时段 journal：该实例的 `www.google.com` 等请求**全部**经 VPS 出口（156.238.127.216）；
+6. WebRTC 策略在装、探针 PASS、无 geolocation 权限条目。
+
+无 Cookie、无 uule、无 WebRTC、无权限、配置无位置数据——Google 仍返回宝安区。结论坐实：
+**Google 的众包 IP 情报把出口 IP 156.238.127.216 定位到了深圳宝安**（该 VPN 出口的用户群物理上在哪，
+Google 就从设备位置信号里学成哪；本机过去的正常使用也参与了这个学习）。这不是本机的主动泄漏，
+客户端任何设置都改不了它；能改变的只有出口 IP 本身，或点页面上的“选择区域”手动覆盖。
+
+证据：`~/.local/state/proxy-ctl/evidence/2026-12-03-google-geolocation/`（截图 + 渲染后 DOM）。
+
 ## 4. 变更记录
 
 - 2026-12-02 — What: 新增本目录（`README.md`、`chrome-webrtc-policy.json`、`firefox-user.js`、`test_webrtc_leak.sh`）；Firefox 两个 profile 已装 `user.js`；Chrome 策略文件待以 root 安装。 | Why: 用户要求修复 WebRTC 泄漏；实测 STUN 直连返回真实公网 IP `112.97.204.9`，无痕模式无法阻止。 | Who: user instruction -> assistant executed. | When: 2026-12-02 10:20–10:45. | Where: `10_design/browser-webrtc/`；`~/.mozilla/firefox/{3heihzk1.default-release,dfnzkax4.default}/user.js`；`/etc/opt/chrome/policies/managed/webrtc.json`（待安装）。 | How: 先用无头 Chrome + 本地慢响应服务器做行为探针（控制组确认能复现泄漏），再验证 Chrome 偏好与 Firefox `user.js`；Chrome 策略需 root，交由用户执行一条 `sudo install`；blast radius = 浏览器 WebRTC 可用性（通话可能失效），回滚见 §2 各条。
@@ -118,3 +137,5 @@ Google 的“深圳宝安”只是它对这台香港服务器的定位。要换�
 - 2026-12-03 — What: 修正 Chrome 策略名——由 `WebRtcIPHandlingPolicy` 改为 `WebRtcIPHandling`（文件里同时保留旧名做版本兼容）；§2.1 补策略名随版本变化与复核方法。 | Why: 2026-12-02 装的旧名策略在 Chrome 157 上被静默忽略（`strings` 核实注册表只有 `WebRtcIPHandling`），07:12 重启后探针仍泄漏 `112.97.204.9`。 | Who: user question（是否需要重启）-> assistant 复核发现. | When: 2026-12-03 07:12–07:20. | Where: `10_design/browser-webrtc/{chrome-webrtc-policy.json,README.md}`；系统文件 `/etc/opt/chrome/policies/managed/webrtc.json` 需重装。 | How: 用 `strings` 读 Chrome 二进制里的策略注册表与枚举值，再用 `test_webrtc_leak.sh` 行为复核；blast radius = 仅 Chrome WebRTC 策略（回滚：删除该策略文件并重启 Chrome）。
 
 - 2026-12-03 — What: 新增 §3.1（为什么修完 WebRTC，Google 还显示深圳宝安），并把探针控制组提示改为被系统策略拦下（预期）。 | Why: 用户装好策略、探针 PASS 后 Google 仍显示宝安；实测证明所有 Google 流量都走代理、Google 看到的 IP 是出口 IP 156.238.127.216，属 Google IP 库误判而非泄漏；旧提示会让人误以为探针失效。 | Who: user report -> assistant 复测归因. | When: 2026-12-03 07:35–07:50. | Where: `10_design/browser-webrtc/{README.md,test_webrtc_leak.sh}`. | How: journal 出站统计 + Google 页面自报 IP + google.com→.com.hk 跳转 + News/YouTube 的 gl 交叉验证；blast radius 仅文档与测试提示文案（回滚：revert 本次合并）。
+
+- 2026-12-03 — What: §3.1 增补 §3.1.1 决定性实验（无 Cookie/无 uule/无 WebRTC/配置无位置数据的无头渲染仍显示宝安区），证据落盘 `~/.local/state/proxy-ctl/evidence/2026-12-03-google-geolocation/`。 | Why: 用户质疑早先仅凭 News/YouTube gl 字段的推断证据不足；补做对照实验后结论坐实为 Google 对出口 IP 的众包定位。 | Who: user challenge -> assistant executed. | When: 2026-12-03 20:00–20:35. | Where: `10_design/browser-webrtc/README.md` §3.1.1。 | How: 复制 Preferences/Local State（不含 Cookie）做无头渲染 + DOM 查 uule + journal 出站核对；blast radius 仅文档（rollback: revert 本次合并）。
