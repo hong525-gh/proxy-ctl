@@ -38,7 +38,7 @@ assert len(ids) == len(set(ids)), "duplicate rule ids"
 for r in rules:
     assert r["action"]["type"] in ("allow", "redirect", "block")
     assert "regexFilter" in r["condition"]
-    assert r["condition"]["resourceTypes"] == ["main_frame"]
+    assert "main_frame" in r["condition"]["resourceTypes"]
 redir = [r for r in rules if r["action"]["type"] == "redirect"]
 assert redir and "gws_rd=cr" in redir[0]["action"]["redirect"]["regexSubstitution"]
 PY
@@ -58,23 +58,37 @@ def outcome(url):
 cases = {
     "https://www.google.com/search?q=test": "redirect",
     "https://www.google.com/search?q=test&hl=zh-CN": "redirect",
+    "https://www.google.com/search?q=test&start=10&sa=N": "redirect",
     "https://www.google.com/search?q=test&gws_rd=cr": "allow",
     "https://www.google.com/search?q=test&hl=en&gws_rd=cr": "allow",
     "https://www.google.com/search?q=gws_rd": "redirect",
+    "https://www.google.com.hk/search?q=test": "redirect",
+    "https://www.google.com.hk/search?q=test&start=10": "redirect",
     "https://www.google.com/": "direct",
-    "https://www.google.com.hk/search?q=test": "direct",
     "https://www.google.com/search": "direct",
     "https://mail.google.com/search?q=test": "direct",
+    "https://www.google.com.hk/": "direct",
 }
 for url, want in cases.items():
     got = outcome(url)
     assert got == want, f"{url}: want {want}, got {got}"
+# pagination is an SPA fetch: the redirect rules must cover xmlhttprequest too
+for r in rules:
+    if r["action"]["type"] == "redirect":
+        assert "xmlhttprequest" in r["condition"]["resourceTypes"], r["id"]
 # substitution produces a URL the allow-rule then accepts
-sub = [r for r in rules if r["action"]["type"] == "redirect"][0]["action"]["redirect"]["regexSubstitution"]
-rx = [r for r in rules if r["action"]["type"] == "redirect"][0]["condition"]["regexFilter"]
+by_id = {r["id"]: r for r in rules}
+sub = by_id[2]["action"]["redirect"]["regexSubstitution"]
+rx = by_id[2]["condition"]["regexFilter"]
 out = re.sub(rx, sub.replace("\\1", r"\1"), "https://www.google.com/search?q=test")
 assert out == "https://www.google.com/search?q=test&gws_rd=cr", out
 assert outcome(out) == "allow"
+# the .com.hk bounce lands on google.com with gws_rd
+sub3 = by_id[3]["action"]["redirect"]["regexSubstitution"]
+rx3 = by_id[3]["condition"]["regexFilter"]
+out_hk = re.sub(rx3, sub3.replace("\\1", r"\1"), "https://www.google.com.hk/search?q=test&start=10")
+assert out_hk == "https://www.google.com/search?q=test&start=10&gws_rd=cr", out_hk
+assert outcome(out_hk) == "allow"
 PY
 
 # --- 3. live redirect behaviour ------------------------------------------------
@@ -90,15 +104,16 @@ ncr=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 ${PRO
 CHROME=${CHROME:-google-chrome}
 if command -v "$CHROME" >/dev/null 2>&1; then
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/ncr-test.XXXXXX")
+  headless_dom() { # $1 = url
+    timeout 60 "$CHROME" --headless=new --no-sandbox --disable-gpu \
+      --user-data-dir="$TMP/prof" --load-extension="$DIR" \
+      ${PROXY:+--proxy-server="$PROXY"} --lang=zh-CN \
+      --virtual-time-budget=20000 --dump-dom "$1" 2>/dev/null
+  }
   # Navigate to the BARE url: with the rule active the tab stays on
   # www.google.com; without it Google 302s to the google.com.hk redirect stub,
   # whose markup carries the hkredirect marker.
-  dom=$(timeout 60 "$CHROME" --headless=new --no-sandbox --disable-gpu \
-        --user-data-dir="$TMP/prof" --load-extension="$DIR" \
-        ${PROXY:+--proxy-server="$PROXY"} --lang=zh-CN \
-        --virtual-time-budget=20000 --dump-dom \
-        'https://www.google.com/search?q=test' 2>/dev/null)
-  rm -rf "$TMP"
+  dom=$(headless_dom 'https://www.google.com/search?q=test')
   if echo "$dom" | grep -qE 'hkredirect|google\.com\.hk/url\?sa=p'; then
     bad "headless: extension keeps search on www.google.com"
   elif [[ -n $dom ]]; then
@@ -106,6 +121,25 @@ if command -v "$CHROME" >/dev/null 2>&1; then
   else
     bad "headless: extension keeps search on www.google.com (empty DOM)"
   fi
+  # A pagination-style URL must survive as a full navigation too.
+  dom2=$(headless_dom 'https://www.google.com/search?q=test&start=10&sa=N')
+  if echo "$dom2" | grep -qE 'hkredirect|google\.com\.hk/url\?sa=p'; then
+    bad "headless: pagination URL stays on www.google.com"
+  elif [[ -n $dom2 ]]; then
+    ok "headless: pagination URL stays on www.google.com"
+  else
+    bad "headless: pagination URL stays on www.google.com (empty DOM)"
+  fi
+  # A google.com.hk search URL is bounced back to www.google.com.
+  dom3=$(headless_dom 'https://www.google.com.hk/search?q=test')
+  if echo "$dom3" | grep -qE 'hkredirect|google\.com\.hk/url\?sa=p'; then
+    bad "headless: google.com.hk/search is bounced to www.google.com"
+  elif [[ -n $dom3 ]]; then
+    ok "headless: google.com.hk/search is bounced to www.google.com"
+  else
+    bad "headless: google.com.hk/search is bounced to www.google.com (empty DOM)"
+  fi
+  rm -rf "$TMP"
 else
   echo "skip headless Chrome not installed"
 fi
