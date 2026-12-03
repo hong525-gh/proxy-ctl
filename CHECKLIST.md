@@ -33,3 +33,9 @@
   - 根因：WebRTC ICE 不经代理，无痕模式只隔离存储不改变网络路径；命令行开关 `--force-webrtc-ip-handling-policy` 与用户目录 policy 文件均无效（实测）。
   - 修复：Chrome 用 `/etc/opt/chrome/policies/managed/webrtc.json` 的 `WebRtcIPHandlingPolicy=disable_non_proxied_udp`；Firefox 用 profile 内 `user.js` 的 `media.peerconnection.ice.proxy_only=true`。
   - 本应拦住它的检查：改代理方案后，用行为探针（而不是看配置）确认浏览器侧没有旁路通道。
+
+- [ ] **代理出口 IP 被 Google 定位到本机城市 ≠ 泄漏**（2026-12-03，宝安区误判复盘）：看到 Google 显示真实城市时，先按四条判据区分"主动泄漏"与"Google 对出口 IP 的众包定位"——① 同窗口开 `ipinfo.io` 确认请求走代理；② 无 Cookie 无头渲染搜索页（`--dump-dom`）看定位是否仍在；③ 页面源码查 `uule=` 参数（有 = 客户端发了位置，没有 = 纯服务端按连接 IP 判定）；④ journal 确认 Google 域名全部走代理出站。四条都指向出口 IP 时，结论是 Google 的 IP 情报库把该出口定位到了用户所在城市（VPN 出口的用户群在哪，Google 就学成哪），改客户端无用，只能换出口 IP 或点"选择区域"手动覆盖。
+  - 症状：无痕、未登录、WebRTC 已封，Google 仍显示"宝安区…根据您的 IP 地址推断"。
+  - 根因：Google 按连接源 IP（代理出口 156.238.127.216）做众包地理定位；该出口的用户（含本机历史使用）物理上在深圳宝安，被学成该地址。
+  - 修复：定位无法靠客户端设置改变；`gws_rd=cr` 扩展（`10_design/google-ncr/`）只解决 google.com→google.com.hk 国家跳转，不去除城市定位。
+  - 本应拦住它的检查：下结论"泄漏"或"巧合"之前，必须做①–④的对照实验，不得只凭 News/YouTube 的 gl 字段推断。

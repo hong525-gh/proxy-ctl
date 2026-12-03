@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "Google NCR (no country redirect)",
+  "version": "1.0.0",
+  "description": "Keep www.google.com search on www.google.com: append gws_rd=cr so Google skips the country redirect (e.g. to google.com.hk). Equivalent to visiting google.com/ncr, but without losing the query.",
+  "permissions": ["declarativeNetRequest"],
+  "host_permissions": ["https://www.google.com/*"],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "ncr_rules",
+        "enabled": true,
+        "path": "rules.json"
+      }
+    ]
+  }
+}
