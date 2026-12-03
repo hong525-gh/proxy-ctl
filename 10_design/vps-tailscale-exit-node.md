@@ -482,10 +482,47 @@ nmcli dev reapply wlo1              # IPv4 默认改走 USB（700），Wi-Fi 降
 
 ---
 
+## 6.13 2026-12-03 晚：境外站点不可达 = VPS WARP 出口假死 + 遗留 health timer 把出口切到 backup
+
+**症状**：19:13 起本机多数境外站点打不开（github / bbc / x.com / reddit 全失败），但 Telegram 正常；google / youtube 时好时坏。
+
+**两层根因**：
+
+1. **遗留定时器把出站切到 backup**：`vpn-health.timer` 是 xray 时代的单元（`vpnctl check --quiet`，每 3 分钟），xray 自 11-19 起已停用（生产为 sing-box），它仍按"服务 inactive → 主出口失败"处理，把 `~/.config/xray/config.json` 的出站顺序改成 backup；sing-box 启动时按这份顺序生成 `route.final`，于是全部流量走 tailnet 备用出口。该出口 2 小时内出现 14 次 `context deadline exceeded`。
+2. **VPS WARP 出口假死**：VPS xray 把 `geosite:akamai|microsoft|apple|bing|azure|adobe`、`github.com`/`githubusercontent.com` 等域名和 `geoip:cloudflare|fastly` 网段转给 `warp` 出站（socks `127.0.0.1:40000`）。`warp-svc` 进程已运行 21 天并卡在 `deactivating`，所有 `warp-cli` 调用 IPC 超时，40000 无监听——命中这些规则的站点在客户端表现为 TLS `unexpected eof`，其余站点（google/youtube/Telegram）正常。
+
+**客户端 DNS 复核（不是本次原因）**：本机 systemd-resolved 对境外域名的回答确为污染（google→`185.45.5.35`、bbc→`128.121.243.107` 等），但 sing-box 不解析这些域名（debug 日志无本地查询），是把域名交给 VPS 解析的；因此"客户端加 DoH"不解决该故障，方案未实施。
+
+**处置**：
+
+```bash
+# 本机
+systemctl --user disable --now vpn-health.timer
+vpnctl use primary
+systemctl --user restart sing-box-client.service
+
+# VPS（sudo）
+systemctl kill -s SIGKILL warp-svc.service
+systemctl reset-failed warp-svc.service
+systemctl start warp-svc.service
+warp-cli --accept-tos mode proxy
+warp-cli --accept-tos proxy port 40000
+warp-cli --accept-tos connect
+```
+
+**验证（20:09）**：github 200/0.92s、bbc 200/1.31s、x.com 200/0.92s、reddit 200/0.46s、google 302/0.46s；百度直连正常；`route.final=proxy`；WARP `Network: healthy`；VPS 端 `ss -ltn` 可见 `127.0.0.1:40000`。
+
+**遗留**：① M245 LTE 晚间抖动（有线 3% 丢包、TLS 握手 1–3 s）是当前"慢"的主因，属运营商侧；② WiFi 链路 33% 丢包，只作备份；③ VPS 提示需要重启（未执行，避免中断代理）；④ `warp-proxy.service` 仍由 `warp-proxy.timer` 周期触发，WARP 已手工连上，timer 会幂等跳过；⑤ VPS 的 `sudo: unable to resolve host` 是 /etc/hosts 缺主机名，无害。
+
+**经验**：① 停用 xray 后必须同步停掉它的健康定时器，否则它会持续改配置；② "部分站点 TLS EOF、其余正常"要先查 VPS 端路由与出口服务，不要只怀疑客户端 DNS；③ WARP 守护进程会假死，排查三件套 = `systemctl is-active warp-svc` + `ss -ltn | grep 40000` + `warp-cli --accept-tos status`。
+
+---
+
 ## 7. 变更记录
 
 | 日期 | 改动 | 原因 |
 |------|------|------|
+| 2026-12-03（四） | 新增 §6.13（境外站点不可达：VPS WARP 出口假死 + 遗留 `vpn-health.timer` 把出站切到 backup）；本机停用该定时器、切回 primary；VPS 强制重启 `warp-svc` 并恢复 proxy/40000 | 用户报 19:13 起境外站点不通、Telegram 正常；证据见本节 |
 | 2026-12-03（三） | net-failover v1.2：用内核查路（`ip route get`）判断降权是否生效，探测改为每目标 2 包 | 08:19:03 的 `WARNING` 是误报（20000 度待用路由仍在表中）；细节见 §6.12 |
 | 2026-12-03（二） | net-failover v1.1：有线"不活跃"不再立刻复位 metric，改为缺席 600 s 才复位（覆盖 USB 重枚举窗口）；`install.sh` 改为 enable + restart；离线测试 18 项 | 07:48:13 重枚举、07:48:19 复位、07:48:20 新设备抢走默认路由——实测暴露 1.0 的窗口；细节见 §6.12 |
 | 2026-12-03 | 新增 §6.12（USB RNDIS 数据面假死 43 分钟：carrier/DHCP 正常但不转发，NM 300 s 连通性检查未降权）+ `10_design/net-failover/`（接口绑定 IP 探测、双栈 metric 降权/回切）；README/CHECKLIST 同步 | 用户报早晨整机断网、断开有线后恢复；证据见本节 |
