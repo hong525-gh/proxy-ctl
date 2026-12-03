@@ -1,6 +1,6 @@
 # net-failover：有线优先 + 数据面探测降权
 
-- 版本：1.1（1.0 安装验收时发现 USB 重枚举窗口；1.1 改为长时间缺席才复位度量）
+- 版本：1.2（1.1 回切验收时发现"按默认路由表判断"会误报；1.2 改为内核查路 + 双包探测）
 - 日期：2026-12-03
 - 状态：已实施（离线测试通过），未安装到系统
 - 关联文档：[VPS Tailscale Exit Node 与远程访问架构](../vps-tailscale-exit-node.md) §6.11、§6.12；[CHECKLIST](../../CHECKLIST.md)
@@ -56,13 +56,14 @@ How: IP 字面量 + 绑定接口探测 → 连续判定 → `nmcli` 改 metric +
 探测口径（遵守 11-13 的"先 IP 字面量后域名"教训）：
 
 ```bash
-ping -I <iface> -c 1 -W 2 -q 223.5.5.5      # 任一目标有回应即算"通"
-ping -I <iface> -c 1 -W 2 -q 180.76.76.76
+ping -I <iface> -c 2 -i 0.3 -W 2 -q 223.5.5.5      # 任一目标有回应即算"通"
+ping -I <iface> -c 2 -i 0.3 -W 2 -q 180.76.76.76
 ```
 
 - 不用域名：有线假死时系统 DNS 也不可信，用域名会把"DNS 挂"误判成"链路挂"。
 - 不走代理：`ping` 不读代理环境变量，天然绕开 GNOME 系统代理 → xray/sing-box 的依赖链。
 - 绑定接口：不依赖当前默认路由，被测链路即使不是默认路由也能测。
+- 每个目标发 2 个包：蜂窝链路有瞬时丢包，单包探测会把"丢了一个包"误判成"链路断了"，导致降权/回切来回抖（1.2）。
 
 **为什么"不活跃"不立刻复位**（1.1，2026-12-03 实机发现）：USB 网卡会重枚举。验收时 07:47:47 降权后，07:48:13 设备 `unmanaged`（`rndis_host ... unregister`），07:48:20 以 `enp0s20f0u4u1` 重新出现并自动接回同一 profile。1.0 在 07:48:19 看到"不活跃"就把 metric 复位成 700，于是一秒后接回的死链路又抢走默认路由——13 次/天的重枚举会把"自动恢复"变成"每 10 秒断一次"。1.1 改为：不活跃只开始计时，连续缺席 600 秒才复位；这段时间里链路回来仍带着 20000，探测通过后才 promote。
 
@@ -75,7 +76,7 @@ ping -I <iface> -c 1 -W 2 -q 180.76.76.76
 | `net-failover.sh` | 看门狗本体（常驻循环）；`update_state` 为纯判定函数，便于离线测试 |
 | `net-failover.service` | systemd system unit，`After=NetworkManager.service`，`Restart=always` |
 | `install.sh` | 安装/卸载（需 root）；`--uninstall` 会停服务并把 metric 复位 |
-| `test_net_failover.sh` | 离线测试 18 项：状态机 7 例 + 不活跃处理 3 例 + 设备解析 2 例 + 探测 2 例 + 默认路由 3 例 + metric 命令 1 例 |
+| `test_net_failover.sh` | 离线测试 18 项：状态机 7 例 + 不活跃处理 3 例 + 设备解析 2 例 + 探测 2 例 + 实际路径 3 例（含"20000 度待用路由不算在用"回归）+ metric 命令 1 例 |
 
 安装路径（SELinux Enforcing 下必须避开 `lib_t`）：
 
@@ -104,7 +105,7 @@ INACTIVE_RESET=600
 
 1. `nmcli connection modify "$PROFILE_UUID" ipv4.route-metric 20000 ipv6.route-metric 20000`
 2. `nmcli device reapply <wired-dev>`（不断连接）
-3. 2 秒后检查 `ip route` 与 `ip -6 route` 的默认路由是否还指向有线（双栈都要看）；若是，`nmcli connection up "$PROFILE_UUID"` 重激活后再查一次
+3. 2 秒后用 `ip route get 223.5.5.5` 与 `ip -6 route get 2001:4860:4860::8888` 看流量实际从哪条链路出去（**不能只 grep 默认路由表**：降权后 20000 度的默认路由仍在表里，会误判成"没搬走"，见 1.2）；若仍走有线，`nmcli connection up "$PROFILE_UUID"` 重激活后再查一次
 4. 仍失败则只记日志，保持降权态（宁可让降权生效不足，也不反复重连制造更大故障）
 
 ## 6. 验收
@@ -145,5 +146,6 @@ sudo ./install.sh --uninstall    # 停服务、删单元、metric 复位 700 / -
 
 ## 9. 变更记录
 
+- 2026-12-03（v1.2）— What: 判定"降权是否生效"改用 `ip route get`/`ip -6 route get`（内核实际选路），不再 grep 默认路由表；探测改为每目标 2 包（`-c 2 -i 0.3 -W 2`）。| Why: 1.1 回切验收时 08:19:03 出现 `WARNING: default route still on ...` 并触发一次多余的重激活；实际只是降权后 20000 度默认路由仍留在表中，流量已走 WiFi。| Who: 用户执行回切验收并贴日志 → 助手定位与修复。| When: 2026-12-03 08:19-08:30. | Where: `10_design/net-failover/{net-failover.sh,test_net_failover.sh,design.md}`、`10_design/vps-tailscale-exit-node.md` §6.12、`README.md`。| How: `route_uses()` 替换 `default_via()`，测试改为 3 项实际路径断言（含回归项）。回滚：revert 本次合并并重装。
 - 2026-12-03（v1.1）— What: `inactive_tick` + `INACTIVE_RESET=600`：有线不活跃不再立刻复位度量，缺席满 600 秒才复位；`install.sh` 改为 `enable` + `restart`（重装才能换上新脚本）；测试 15→18 项。| Why: 1.0 安装后实测，07:48:13 USB 重枚举、07:48:19 脚本复位 metric=700、07:48:20 新设备 `enp0s20f0u4u1` 自动接回并抢走默认路由；若链路仍假死，每次重枚举都会造成一次 10 秒级断网。| Who: 用户执行安装并贴日志 → 助手定位与修复。| When: 2026-12-03. | Where: `10_design/net-failover/{net-failover.sh,install.sh,test_net_failover.sh,design.md}`、`10_design/vps-tailscale-exit-node.md` §6.12、`README.md`。| How: 状态机加"不活跃计时"分支并补 3 项离线断言；安装改为强制重启服务。回滚：revert 本次合并并重装。
 - 2026-12-03 — What: 新增 `10_design/net-failover/`（design.md + net-failover.sh + net-failover.service + install.sh + test_net_failover.sh）；README、CHECKLIST、vps 文档 §6.12 同步。| Why: 2026-12-03 有线假死导致整机断网 43 分钟，需在保持有线优先的前提下自动切换。| Who: 用户确认方案 → 助手设计与实施。| When: 2026-12-03. | Where: `10_design/net-failover/`、`README.md`、`CHECKLIST.md`、`10_design/vps-tailscale-exit-node.md`。| How: 先写设计再落代码；离线测试全绿后合并；安装（root）由用户执行。回滚：`install.sh --uninstall` + revert 合并提交。

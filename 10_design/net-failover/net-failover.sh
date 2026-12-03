@@ -56,7 +56,7 @@ wifi_connected() {
 probe() {
   local iface=$1 target
   for target in "${PING_TARGETS[@]}"; do
-    ping -I "$iface" -c 1 -W 2 -q "$target" >/dev/null 2>&1 && return 0
+    ping -I "$iface" -c 2 -i 0.3 -W 2 -q "$target" >/dev/null 2>&1 && return 0
   done
   return 1
 }
@@ -70,9 +70,13 @@ reapply() {  # reapply <iface>: apply the new metrics without reconnecting
   nmcli device reapply "$1" >/dev/null 2>&1 || true
 }
 
-default_via() {  # default_via <iface>: is an IPv4 or IPv6 default route pointed at it?
-  ip -4 route show default | grep -Eq "dev $1( |$)" && return 0
-  ip -6 route show default 2>/dev/null | grep -Eq "dev $1( |$)" && return 0
+# Would traffic to a public address actually leave through <iface>? Ask the
+# kernel instead of grepping the default routes: after a demote the device
+# keeps a default route with metric 20000, and the 1.1 check counted that as
+# "still in use" (2026-12-03 08:19:03 false WARNING + needless reactivation).
+route_uses() {  # route_uses <iface>
+  ip -4 route get 223.5.5.5 2>/dev/null | grep -Eq "dev $1( |$)" && return 0
+  ip -6 route get 2001:4860:4860::8888 2>/dev/null | grep -Eq "dev $1( |$)" && return 0
   return 1
 }
 
@@ -126,11 +130,11 @@ apply_action() {  # apply_action <demote|promote>
       set_metrics "$DEMOTED_METRIC" "$DEMOTED_METRIC"
       reapply "$WIRED_DEV"
       sleep 2
-      if default_via "$WIRED_DEV"; then
+      if route_uses "$WIRED_DEV"; then
         log "reapply left the default route on $WIRED_DEV; reactivating $PROFILE_UUID"
         nmcli connection up "$PROFILE_UUID" >/dev/null 2>&1 || log "reactivation failed"
         sleep 2
-        if default_via "$WIRED_DEV"; then
+        if route_uses "$WIRED_DEV"; then
           log "WARNING: default route still on $WIRED_DEV after demote"
         fi
       fi
@@ -138,7 +142,7 @@ apply_action() {  # apply_action <demote|promote>
       DEMOTED_AT=$(date +%s)
       FAILS=0
       OKS=0
-      log "demoted: $WIRED_DEV has no internet, default route moved off it"
+      log "demoted: $WIRED_DEV has no internet, traffic now uses another link"
       ;;
     promote)
       set_metrics "$NORMAL_V4_METRIC" "$NORMAL_V6_METRIC"
