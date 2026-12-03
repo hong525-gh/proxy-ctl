@@ -20,8 +20,12 @@ export MOCK_ACTIVE="$TMP/active"
 export MOCK_NMCLI_LOG="$TMP/nmcli.log"
 export MOCK_IP_ROUTE="$TMP/iproute"
 export MOCK_IP6_ROUTE="$TMP/ip6route"
+export MOCK_IP_GET="$TMP/ipget"
+export MOCK_IP6_GET="$TMP/ip6get"
 : > "$MOCK_NMCLI_LOG"
 : > "$MOCK_IP6_ROUTE"
+: > "$MOCK_IP_GET"
+: > "$MOCK_IP6_GET"
 
 # --- mocks ---------------------------------------------------------------
 cat > "$TMP/bin/nmcli" <<'EOF'
@@ -38,6 +42,9 @@ EOF
 cat > "$TMP/bin/ip" <<'EOF'
 #!/usr/bin/env bash
 case " $* " in
+  *" route get "*)
+    if [[ " $* " == *" -6 "* ]]; then cat "$MOCK_IP6_GET"; else cat "$MOCK_IP_GET"; fi
+    ;;
   *" -6 "*) cat "$MOCK_IP6_ROUTE" ;;
   *)        cat "$MOCK_IP_ROUTE" ;;
 esac
@@ -149,18 +156,21 @@ probe enp0s20f0u4u2 && ok "probe succeeds when a ping target answers" \
   || bad "probe failed although ping succeeded"
 unset MOCK_PING_RC
 
-# --- 4. default-route detection ------------------------------------------
-printf '%s\n' "default via 192.168.0.1 dev enp0s20f0u4u2 proto dhcp metric 700" > "$MOCK_IP_ROUTE"
-default_via enp0s20f0u4u2 && ok "default_via detects the wired default route" \
-  || bad "default_via missed the wired default route"
-default_via wlo1 && bad "default_via matched the wrong device" \
-  || ok "default_via rejects a device that is not the default"
+# --- 4. effective-route detection -----------------------------------------
+printf '%s\n' "223.5.5.5 via 192.168.0.1 dev enp0s20f0u4u1 src 192.168.0.103 uid 1000" > "$MOCK_IP_GET"
+route_uses enp0s20f0u4u1 && ok "route_uses follows the kernel IPv4 lookup" \
+  || bad "route_uses missed the effective IPv4 route"
 
-printf '%s\n' "default via 192.168.0.1 dev wlo1 proto dhcp metric 800" > "$MOCK_IP_ROUTE"
-printf '%s\n' "default via fe80::1234 dev enp0s20f0u4u2 proto ra metric 100" > "$MOCK_IP6_ROUTE"
-default_via enp0s20f0u4u2 && ok "default_via also sees an IPv6 default route" \
-  || bad "default_via missed the IPv6 default route"
-: > "$MOCK_IP6_ROUTE"
+printf '%s\n' "223.5.5.5 via 192.168.0.1 dev wlo1 src 192.168.0.105 uid 1000" > "$MOCK_IP_GET"
+route_uses enp0s20f0u4u1 && bad "route_uses honoured a high-metric standby route" \
+  || ok "route_uses ignores the demoted (metric 20000) standby route"
+
+printf '%s\n' "2001:4860:4860::8888 via fe80::1234 dev enp0s20f0u4u1 src 2408:8956::1 metric 100" > "$MOCK_IP6_GET"
+route_uses enp0s20f0u4u1 && ok "route_uses also follows the IPv6 lookup" \
+  || bad "route_uses missed the effective IPv6 route"
+: > "$MOCK_IP6_GET"
+: > "$MOCK_IP_GET"
+: > "$MOCK_IP6_GET"
 
 # --- 5. metrics command ---------------------------------------------------
 : > "$MOCK_NMCLI_LOG"
