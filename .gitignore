@@ -20,3 +20,6 @@ Thumbs.db
 # Direnv / local overrides
 .envrc
 .env.local
+
+# Chrome-generated extension cache (not source)
+10_design/google-ncr/_metadata/

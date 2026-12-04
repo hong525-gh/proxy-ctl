@@ -33,7 +33,7 @@
     },
     "condition": {
       "regexFilter": "^https://www\\.google\\.com\\.hk/search\\?(.+)$",
-      "resourceTypes": ["main_frame", "xmlhttprequest"]
+      "resourceTypes": ["main_frame"]
     }
   }
 ]

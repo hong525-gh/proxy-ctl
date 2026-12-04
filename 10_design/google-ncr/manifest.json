@@ -1,10 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Google NCR (no country redirect)",
-  "version": "1.1.0",
-  "description": "Keep Google search on www.google.com: append gws_rd=cr so Google skips the country redirect (e.g. to google.com.hk), and bounce google.com.hk/search back to www.google.com. Covers full navigations and the SPA's background pagination requests.",
-  "permissions": ["declarativeNetRequest"],
+  "version": "1.2.0",
+  "description": "Keep Google search on www.google.com by doing what google.com/ncr does: the extension fetches /ncr so Google sets its NID cookie, which stops country redirects for navigations and SPA pagination alike. URL rules bridge the moment before the cookie lands.",
+  "permissions": ["declarativeNetRequest", "alarms"],
   "host_permissions": ["https://www.google.com/*", "https://www.google.com.hk/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
   "declarative_net_request": {
     "rule_resources": [
       {
